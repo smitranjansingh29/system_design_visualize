@@ -1,0 +1,290 @@
+========================================================================
+SYSTEM DESIGN VISUALIZER — AI ARCHITECTURE AGENT
+All-in-one reference: setup, how it was built, LinkedIn content, resume copy
+========================================================================
+
+
+------------------------------------------------------------------------
+1. STEP-BY-STEP: RUN IT ON YOUR LOCAL SYSTEM
+------------------------------------------------------------------------
+
+PREREQUISITES
+- Python 3.10+ installed (check: python3 --version)
+- An OpenAI API key with billing enabled: https://platform.openai.com/api-keys
+
+FOLDER STRUCTURE (should look like this after download)
+system-design-visualizer/
+├── backend/
+│   ├── main.py
+│   ├── design_agent.py
+│   ├── requirements.txt
+│   └── .env.example
+└── frontend/
+    └── index.html
+
+STEP 1 — Open a terminal in the backend folder
+    cd system-design-visualizer/backend
+
+STEP 2 — Create an isolated Python environment
+    macOS/Linux:
+        python3 -m venv venv
+        source venv/bin/activate
+    Windows (PowerShell):
+        python -m venv venv
+        venv\Scripts\Activate.ps1
+
+STEP 3 — Install dependencies
+    pip install -r requirements.txt
+
+STEP 4 — Set up your API key
+    cp .env.example .env          (Windows: copy .env.example .env)
+    Open .env in a text editor and fill in:
+        OPENAI_API_KEY=sk-your-real-key-here
+        OPENAI_MODEL=gpt-4o
+
+STEP 5 — Load the .env file into your shell
+    macOS/Linux:
+        export $(cat .env | grep -v '^#' | xargs)
+    Windows (PowerShell):
+        Get-Content .env | ForEach-Object {
+          if ($_ -match '^\s*([^#][^=]*)=(.*)$') {
+            [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2])
+          }
+        }
+
+STEP 6 — Start the backend server
+    uvicorn main:app --reload --port 8002
+
+    Confirm it's running: open http://localhost:8002/api/health
+    You should see: {"status":"ok"}
+
+STEP 7 — Open a SECOND terminal for the frontend (leave the backend running)
+    cd system-design-visualizer/frontend
+    python3 -m http.server 5502
+
+    Open in your browser: http://localhost:5502
+    In the "Backend" field, confirm it says http://localhost:8002
+
+STEP 8 — Use it
+    1. Type a system description, e.g. "Design a URL shortener for 10M
+       users" — or click one of the example chips.
+    2. Choose MVP (simplest correct design) or Scale-Ready (built for the
+       stated load).
+    3. Click "Generate Design ▶" — takes 5-15 seconds (it's generating a
+       full structured architecture, not a quick text reply).
+    4. Click any component box in the diagram to see its description,
+       technology choice, and tradeoffs.
+    5. Click "Run Review" to get an honest critique: single points of
+       failure, bottlenecks, missing operational concerns, each with a
+       concrete mitigation.
+    6. Use the chat box at the bottom to ask about any tradeoff — answers
+       are grounded in the actual diagram and review.
+    7. Click "⬇ Export SVG" to save the diagram as a file.
+
+COMMON ISSUES
+    "Design generation failed"     -> Occasionally the model returns JSON
+                                       that fails validation (e.g. a bad
+                                       edge reference) — just click
+                                       Generate again
+    Diagram looks cramped          -> Very broad prompts can generate too
+                                       many components — try a more
+                                       specific prompt with a scale number
+    401 error from OpenAI          -> Check OPENAI_API_KEY in .env
+    Chat doesn't respond           -> Generate a design first; chat needs
+                                       one as context
+
+
+------------------------------------------------------------------------
+2. HOW IT WAS BUILT (technical explanation)
+------------------------------------------------------------------------
+
+OVERVIEW
+Given a plain-English system description, this tool generates a complete
+architecture — as structured, validated data, not just prose — renders it
+as an interactive diagram, runs a second AI pass that critiques the first
+design like a principal engineer would, and lets you chat about any
+tradeoff in the result.
+
+ARCHITECTURE
+    Frontend (vanilla JS, single HTML file, no build step, hand-built SVG renderer)
+        |
+        |  fetch() — JSON request/response for design + review,
+        |  Server-Sent Events (SSE) for streaming chat
+        v
+    Backend (FastAPI, Python)
+        |
+        |-- /api/design  : structured JSON generation (non-streaming)
+        |-- /api/review  : structured JSON self-critique (non-streaming)
+        |-- /api/chat    : grounded Q&A about the design (streamed)
+        v
+    OpenAI GPT-4o (response_format=json_object for design/review,
+                    plain streaming completion for chat)
+
+KEY DESIGN DECISIONS
+
+1. Structured output, not free text parsed after the fact.
+   The design endpoint forces the model to return JSON matching an exact
+   schema (components with id/type/tier/tech/tradeoffs, edges, capacity
+   estimates, assumptions) using OpenAI's response_format=json_object.
+   This is deliberately more reliable than asking for a description and
+   trying to regex/parse a diagram out of prose.
+
+2. Server-side validation before rendering.
+   Every generated design is checked: does it have components, and does
+   every edge reference a component id that actually exists? If the
+   model's JSON is malformed (rare, but it happens), the backend returns
+   a clear error instead of the frontend trying to render a broken graph
+   or silently dropping bad edges.
+
+3. A genuine two-pass review, not a single confident answer.
+   After generating a design, a SEPARATE LLM call reviews it — acting as
+   a principal engineer doing a design review of a colleague's work. It's
+   explicitly instructed to be rigorous rather than reassuring, and to
+   output ranked risks (severity: high/medium/low) each with a specific
+   mitigation, not vague advice. This second pass is what elevates the
+   tool from "picture generator" to something that demonstrates real
+   design judgment.
+
+4. MVP vs. Scale-Ready as a real comparison, not a toggle for its own sake.
+   Two full design generations with explicitly different instructions:
+   MVP = the simplest architecture that's still correct; Scale-Ready =
+   justify every added component against the load stated in the prompt.
+   This mirrors what a system design interview actually tests — not "can
+   you draw boxes" but "can you reason about when complexity earns its cost."
+
+5. Hand-built SVG diagram with real auto-layout, not a static image.
+   Components carry a "tier" (layout depth: client-facing = 0, increasing
+   as data flows deeper into the system). The frontend groups components
+   by tier, lays each tier out as an evenly-spaced row, and draws edges
+   as arrows between them — a from-scratch layered graph layout, not a
+   third-party diagramming library. Every node is clickable and shows its
+   description/tech/tradeoffs in a detail panel.
+
+6. Deliberate choice about what streams and what doesn't.
+   Design and review are NON-streaming — they need to return one fully
+   valid JSON object, and a half-formed JSON blob mid-stream isn't useful
+   the way half-formed text is. Chat IS streamed, because there,
+   readability of partial output matters more than structural validity.
+   This is a considered engineering tradeoff, not an inconsistency — and
+   a good thing to be able to explain if asked about it directly.
+
+7. Grounded, defensible chat.
+   The chat endpoint receives the full design AND the review as context,
+   so questions like "why Redis over Memcached here?" or "what breaks
+   first at 10x load?" get answers that reference the actual components
+   in the diagram, not generic system-design trivia.
+
+STACK
+    Backend:  Python, FastAPI, OpenAI API (GPT-4o, both structured JSON
+              mode and streaming mode), Server-Sent Events
+    Frontend: Vanilla JavaScript, hand-built SVG rendering, HTML, CSS
+              (no framework, no diagramming library, no build step)
+
+HONEST LIMITATIONS (worth knowing, and worth saying out loud if asked)
+    - The layout algorithm is a simple tiered grid, not a general graph
+      layout engine (like a force-directed or Sugiyama-style layout) —
+      it works well for the layered client-to-data shape most system
+      designs have, but wouldn't gracefully handle unusual topologies.
+    - Capacity estimates are the model's back-of-envelope math, not
+      verified against real benchmarks — a starting point for discussion,
+      not ground truth.
+    - No persistence — designs aren't saved between sessions; export the
+      SVG if you want to keep one.
+    - No evaluation dataset comparing generated designs against known-good
+      reference architectures — quality claims should rest on live demos,
+      not unverified accuracy numbers.
+
+
+------------------------------------------------------------------------
+3. LINKEDIN — PROJECT SECTION CONTENT
+------------------------------------------------------------------------
+
+System Design Visualizer — AI Architecture Agent
+Personal project · Python, FastAPI, OpenAI GPT-4o, SVG, Server-Sent Events
+
+Built a tool that takes a plain-English system description and produces
+a complete, interactive architecture — not just a diagram, but a design
+you can actually interrogate.
+
+What it does:
+- Generates a structured architecture (components, data flow, tech
+  choices, tradeoffs) as validated JSON, rendered as a hand-built,
+  clickable SVG diagram — no diagramming library, no static image.
+- Runs a SECOND AI pass that critiques the first design like a principal
+  engineer would: ranked risks (single points of failure, bottlenecks,
+  missing operational concerns), each with a concrete mitigation, not
+  vague advice.
+- Lets you compare an "MVP" version against a "Scale-Ready" version of
+  the same system, showing what complexity actually earns its cost
+  under real load — the exact thing a system design interview tests.
+- Includes real capacity math (QPS, storage, bandwidth) with the napkin
+  calculations shown, not just a number pulled from nowhere.
+- A grounded chat where you can ask "why this over that?" and get an
+  answer that references the actual components in your diagram.
+
+The engineering decision I'd highlight: design and review are generated
+as complete structured JSON (not streamed) because a half-formed diagram
+is useless, while chat streams token-by-token because there readability
+matters more than atomicity — two different reliability requirements,
+handled two different ways in the same app.
+
+Built solo end to end: FastAPI backend, vanilla JS frontend with a
+from-scratch SVG layout engine, deployed on [Render/Vercel].
+
+🔗 [live demo link] · [GitHub repo]
+
+#AI #SystemDesign #FastAPI #SoftwareEngineering #BuildInPublic
+
+
+------------------------------------------------------------------------
+4. RESUME — PROJECT BULLET CONTENT
+------------------------------------------------------------------------
+
+FULL VERSION (4 bullets)
+
+System Design Visualizer — AI Architecture Agent | Personal Project | [GitHub link] | [Live demo link]
+Python, FastAPI, OpenAI GPT-4o, SVG, Server-Sent Events, JavaScript
+
+- Built a tool that generates complete system architectures from natural-
+  language prompts as validated, structured JSON (components, data flow,
+  tech choices, capacity estimates), rendered as an interactive SVG
+  diagram via a from-scratch layered auto-layout engine
+- Implemented a two-pass agent design: a second LLM call independently
+  critiques the first-pass architecture as a principal engineer would,
+  surfacing single points of failure and bottlenecks ranked by severity
+  with concrete mitigations, rather than presenting one unchecked answer
+- Designed dual "MVP" and "Scale-Ready" generation modes that reason
+  explicitly about which architectural complexity is justified by stated
+  load, mirroring real system-design tradeoff analysis
+- Built a grounded chat interface for interrogating design decisions,
+  using Server-Sent Events for streaming responses while keeping design/
+  review generation non-streaming for structural reliability
+
+SHORT VERSION (2 bullets, for tight space)
+
+System Design Visualizer | Python, FastAPI, OpenAI API, SVG | [link]
+- Built an agent that generates validated, structured system architectures
+  from natural language, rendered as an interactive SVG diagram, with a
+  second AI pass that critiques the design for risks and bottlenecks
+- Implemented MVP vs. Scale-Ready design comparison and a grounded chat
+  for exploring architectural tradeoffs, streamed via Server-Sent Events
+
+
+------------------------------------------------------------------------
+NOTES BEFORE USING ANY OF THE ABOVE
+------------------------------------------------------------------------
+1. Fill in real links (GitHub repo, live demo) before submitting anywhere.
+2. Generate a few designs yourself first and pick strong, clean examples
+   to screenshot — this project benefits enormously from a visual, so a
+   portfolio screenshot or short screen recording matters more here than
+   for a purely backend-focused project.
+3. Don't claim measured accuracy against real system design interviews
+   unless you've actually tested it that way — describe what it does,
+   not an unverified quality claim.
+4. If asked whether it's "correct" system design advice: be upfront that
+   it reflects the model's reasoning, useful as a structured starting
+   point and practice tool, not a substitute for real interview prep or
+   verified best practices.
+5. Test the live demo with 2-3 different prompts before sharing the link,
+   so you know what a recruiter or interviewer will actually see.
+========================================================================
